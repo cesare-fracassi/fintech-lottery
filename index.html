@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Class lottery</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e0e0e);--ink:light-dark(#000,#f4f4f4);--mute:light-dark(#5c5c5c,#a8a8a8);--line:light-dark(#d4d4d4,#383838);--red:#e4002b;--redtext:light-dark(#c80026,#ff6b81)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Archivo,"Helvetica Neue",Arial,sans-serif;overflow-x:clip}
+.band{padding:28px max(5vw,16px)}
+.in{max-width:1080px;margin:auto}
+header .in{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center}
+h1{font-size:22px;margin:0}
+h2{font-size:26px;line-height:1.1;margin:0 0 12px}
+p{margin:0 0 12px;max-width:66ch}
+.pot{background:var(--red);color:#fff}
+.pot .in,.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px 48px;align-items:end}
+.two{align-items:start}
+.big{font-size:clamp(44px,8vw,92px);font-weight:800;line-height:1;letter-spacing:-.02em;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.big small{font-size:.35em;letter-spacing:0}
+.pot p{margin:0 0 6px}
+button{font:inherit;font-weight:700;min-height:44px;padding:8px 20px;border:2px solid var(--ink);background:var(--ink);color:var(--bg);cursor:pointer}
+button.plain{background:transparent;color:var(--ink)}
+button:disabled{opacity:.4;cursor:not-allowed}
+:focus-visible{outline:3px solid var(--redtext);outline-offset:2px}
+label{display:block;font-weight:700;margin-bottom:6px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+input{font:inherit;font-size:20px;min-height:44px;padding:6px 12px;border:2px solid var(--ink);background:var(--bg);color:var(--ink);width:180px}
+.bar{height:14px;background:var(--line);margin-bottom:6px}
+.bar i{display:block;height:100%;width:0;background:var(--red)}
+.mute{color:var(--mute)}
+.note{border-top:4px solid var(--ink);padding-top:14px}
+#msg{border:2px solid var(--ink);padding:12px 16px;margin-bottom:24px;overflow-wrap:anywhere}
+#msg.bad{border-color:var(--redtext)}
+a{color:inherit}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:10px 12px 10px 0;border-bottom:1px solid var(--line)}
+tr.me td{font-weight:700;color:var(--redtext)}
+[hidden]{display:none!important}
+@media(max-width:640px){.pot .in,.two{grid-template-columns:minmax(0,1fr)}table{font-size:14px}}
+</style>
+</head>
+<body>
+
+<header class="band"><div class="in">
+  <h1 id="title"></h1>
+  <div id="wallet"><button id="connect">Connect wallet</button></div>
+</div></header>
+
+<section class="band pot"><div class="in">
+  <div><p id="potLabel">Current pot</p><div class="big"><span id="pot">...</span> <small>ETH</small></div></div>
+  <div><p id="clockLabel">Round closes in</p><div class="big" id="clock">...</div></div>
+</div></section>
+
+<main class="band"><div class="in">
+  <div id="msg" role="status" aria-live="polite" hidden></div>
+  <div class="two">
+    <section class="note">
+      <h2>Place a bet</h2>
+      <label for="amount">Amount in ETH</label>
+      <div class="row">
+        <input id="amount" inputmode="decimal" autocomplete="off" placeholder="0.0001">
+        <button id="bet" disabled>Bet</button>
+      </div>
+      <div class="bar" aria-hidden="true"><i id="share"></i></div>
+      <p id="odds"></p>
+      <p class="mute" id="rules"></p>
+    </section>
+    <section class="note">
+      <h2>Draw the last round</h2>
+      <p id="drawText">Loading...</p>
+      <button id="draw" disabled>Draw the winner</button>
+      <div id="owedBox" hidden>
+        <h2 style="margin-top:28px">Unpaid prize</h2>
+        <p id="owedText"></p>
+        <button id="collect">Collect it</button>
+      </div>
+    </section>
+  </div>
+</div></main>
+
+<section class="band"><div class="in note">
+  <h2>Past rounds</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Round</th><th>Closed</th><th>Pot (ETH)</th><th>Winner</th></tr></thead>
+    <tbody id="history"></tbody>
+  </table></div>
+  <p class="mute" id="source" style="margin-top:16px"></p>
+</div></section>
+
+<script>
+{
+// ============ SETTINGS: change these for your own contract ============
+const CONTRACT = "0x1dC1048A787915ba4FEC813613841DF840771243";   // address of the deployed DailyLottery, "0x..."
+const TITLE = "Class lottery";
+const CHAIN_ID = "0x1";                                  // Ethereum mainnet
+const RPC = "https://ethereum-rpc.publicnode.com";       // used for free reads
+const EXPLORER = "https://etherscan.io";
+// ======================================================================
+
+// Codes that identify each contract function (from the Solidity compiler).
+const FN = {
+  enter: "0xe97dcb62", trigger: "0x7fec8d38", withdraw: "0x3ccfd60b",
+  numberOfRounds: "0x3bde045f", nextToSettle: "0x7fe2fe79", rounds: "0x8c65c81f",
+  numberOfBets: "0xeed83f85", contributionOf: "0x6813947f", owed: "0xdf18e047",
+  approved: "0xd8b964e6", openToAnyone: "0xd4ae49d5", startTime: "0x78e97925",
+  roundLength: "0x8b649b94", MIN_ENTRY: "0x644f346b"
+};
+const DRAW_EXPIRY = 86400, HISTORY = 10;
+
+const $ = id => document.getElementById(id);
+const word = x => BigInt(x).toString(16).padStart(64, "0");
+const short = a => a.slice(0, 6) + "..." + a.slice(-4);
+const same = (a, b) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
+const ready = /^0x[0-9a-fA-F]{40}$/.test(CONTRACT);
+
+let wallet = null, me = null, chain = null, S = null, busy = false, loading = false;
+const found = new Map(); // wallets announced by browser extensions
+
+// ---------- numbers ----------
+function eth(wei) {
+  const s = wei.toString().padStart(19, "0");
+  const frac = s.slice(-18).replace(/0+$/, "");
+  return s.slice(0, -18) + (frac ? "." + frac : "");
+}
+function brief(wei) { // at most 6 decimals, for display
+  if (wei > 0n && wei < 10n ** 12n) return "<0.000001";
+  return eth(wei - wei % 10n ** 12n);
+}
+function toWei(text) {
+  const m = /^(\d*)\.?(\d{0,18})$/.exec(text.trim());
+  if (!m || !(m[1] + m[2])) return null;
+  return BigInt(m[1] || 0) * 10n ** 18n + BigInt(m[2].padEnd(18, "0"));
+}
+function percent(part, whole) {
+  if (whole === 0n) return 0;
+  return Number(part * 1000000n / whole) / 10000;
+}
+const pct = x => x > 0 && x < 0.01 ? "less than 0.01%" : x.toFixed(x < 10 ? 2 : 1) + "%";
+function span(sec) {
+  sec = Math.max(0, Math.floor(sec));
+  const p = n => String(n).padStart(2, "0");
+  return p(Math.floor(sec / 3600)) + ":" + p(Math.floor(sec / 60) % 60) + ":" + p(sec % 60);
+}
+const when = t => new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+
+// ---------- reading the blockchain (free) ----------
+async function rpc(calls) {
+  const r = await fetch(RPC, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(calls.map(([method, params], id) => ({ jsonrpc: "2.0", id, method, params })))
+  });
+  if (!r.ok) throw new Error("The Ethereum data service is not responding.");
+  const list = await r.json();
+  if (!Array.isArray(list)) throw new Error("The Ethereum data service refused the request.");
+  return calls.map((_, id) => {
+    const x = list.find(y => y.id === id);
+    if (!x || x.error) throw new Error("Could not read the lottery contract.");
+    return x.result;
+  });
+}
+const view = (fn, ...args) => ["eth_call", [{ to: CONTRACT, data: FN[fn] + args.map(word).join("") }, "latest"]];
+
+function decodeRound(id, hex) {
+  const w = i => hex.slice(2 + 64 * i, 66 + 64 * i);
+  const win = "0x" + w(3).slice(24);
+  return { id, closesAt: Number("0x" + w(0)), drawTime: Number("0x" + w(1)), pot: BigInt("0x" + w(2)),
+           winner: /^0x0+$/.test(win) ? null : win };
+}
+
+async function load() {
+  if (!ready || loading) return;
+  loading = true;
+  const who = me;
+  try {
+    const a = await rpc([
+      ["eth_getBlockByNumber", ["latest", false]], view("numberOfRounds"), view("nextToSettle"),
+      view("startTime"), view("roundLength"), view("openToAnyone"), view("MIN_ENTRY"),
+      ...(who ? [view("owed", who), view("approved", who), ["eth_getBalance", [who, "latest"]]] : [])
+    ]);
+    if (a[1] === "0x") throw new Error("There is no lottery contract at this address.");
+    const n = Number(a[1]), next = Number(a[2]);
+    const ids = [];
+    for (let i = Math.max(0, n - HISTORY - 1); i < n; i++) ids.push(i);
+    if (next < n && !ids.includes(next)) ids.push(next);
+    const extra = n ? [view("numberOfBets", n - 1), ...(who ? [view("contributionOf", n - 1, who)] : [])] : [];
+    const b = n ? await rpc([...ids.map(i => view("rounds", i)), ...extra]) : [];
+    const rounds = new Map(ids.map((id, k) => [id, decodeRound(id, b[k])]));
+    if (who !== me) return; // account changed while loading; it reloads itself
+    S = {
+      time: Number(a[0].timestamp), at: Date.now(), n, next, rounds,
+      start: Number(a[3]), length: Number(a[4]), open: BigInt(a[5]) === 1n, min: BigInt(a[6]),
+      owed: who ? BigInt(a[7]) : 0n, approved: who ? BigInt(a[8]) === 1n : false,
+      balance: who ? BigInt(a[9]) : null,
+      bets: n ? Number(b[ids.length]) : 0, mine: n && who ? BigInt(b[ids.length + 1]) : 0n
+    };
+    if ($("msg").dataset.kind === "read") say("");
+    draw();
+  } catch (e) {
+    say(e.message === "Failed to fetch" ? "Could not reach the Ethereum data service. Retrying." : e.message, "read");
+  } finally {
+    loading = false;
+    if (who !== me) load();
+  }
+}
+
+// ---------- showing it ----------
+const now = () => S.time + (Date.now() - S.at) / 1000;
+
+function situation() {
+  const t = now(), last = S.n ? S.rounds.get(S.n - 1) : null;
+  const current = last && t < last.closesAt ? last : null;
+  const closes = current ? current.closesAt
+    : S.start + (Math.floor((t - S.start) / S.length) + 1) * S.length;
+  const p = S.next < S.n ? S.rounds.get(S.next) : null;
+  return { t, current, closes, waiting: p && t >= p.closesAt ? p : null,
+           backlog: S.n - S.next - (current ? 1 : 0) };
+}
+
+function say(text, kind, link) {
+  const m = $("msg");
+  m.hidden = !text; m.dataset.kind = kind || ""; m.className = kind ? "bad" : "";
+  m.textContent = text;
+  if (link) {
+    const a = document.createElement("a");
+    a.href = link; a.target = "_blank"; a.rel = "noopener"; a.textContent = "View on Etherscan";
+    m.append(" ", a);
+  }
+}
+
+function tick() {
+  if (!S) return;
+  const { t, current, closes, waiting, backlog } = situation();
+  const pot = current ? current.pot : 0n, mine = current ? S.mine : 0n;
+  $("pot").textContent = brief(pot);
+  $("potLabel").textContent = current
+    ? `Round ${current.id}, ${S.bets} ${S.bets === 1 ? "bet" : "bets"} so far` : "No bets yet in this round";
+  $("clock").textContent = span(closes - t);
+  $("clockLabel").textContent = "Round closes " + when(closes) + ", in";
+
+  const allowed = !me || S.open || S.approved;
+  const amount = toWei($("amount").value);
+  const enough = amount !== null && amount >= S.min;
+  $("bet").disabled = busy || !me || chain !== CHAIN_ID || !allowed || !enough;
+  const extra = enough ? amount : 0n, chance = percent(mine + extra, pot + extra);
+  $("share").style.width = chance + "%";
+  $("odds").textContent =
+    !allowed ? "This wallet is not on the list of approved players."
+    : $("amount").value.trim() && !enough ? (amount === null ? "Enter a number such as 0.001." : `The minimum bet is ${eth(S.min)} ETH.`)
+    : enough ? `Your chance of winning would be ${pct(chance)} if nobody else bets.`
+    : mine > 0n ? `You have ${brief(mine)} ETH in this round: a ${pct(chance)} chance so far.`
+    : me ? "You have no bets in this round." : "Connect a wallet to bet.";
+
+  let text, label = "Draw the winner", can = false;
+  if (!waiting) text = "No finished round is waiting. The winner of the current round can be drawn shortly after it closes.";
+  else {
+    const name = `Round ${waiting.id} is over, with ${brief(waiting.pot)} ETH in the pot. `;
+    if (t < waiting.drawTime) text = name + `It can be drawn in ${span(waiting.drawTime - t)}.`;
+    else if (t <= waiting.drawTime + DRAW_EXPIRY) {
+      can = true; text = name + "Anyone can draw it. You pay the network fee, and the winner receives the whole pot. The next bet also draws it.";
+    } else {
+      can = true; label = "Schedule a new draw";
+      text = name + "Nobody drew it within a day, so it needs a new random number. Schedule it now, then come back after two minutes to draw the winner.";
+    }
+  }
+  if (backlog > 1) text += ` ${backlog} finished rounds are waiting; they are drawn one at a time, oldest first.`;
+  $("drawText").textContent = text;
+  $("draw").textContent = label;
+  $("draw").disabled = busy || !can || !me || chain !== CHAIN_ID;
+  $("collect").disabled = busy || chain !== CHAIN_ID;
+}
+
+function draw() {
+  $("rules").textContent = `Minimum ${eth(S.min)} ETH, plus the network fee. ` +
+    "Bets cannot be cancelled. A bet sent just before closing may count for the next round.";
+  $("owedBox").hidden = S.owed === 0n;
+  $("owedText").textContent = `A prize of ${brief(S.owed)} ETH could not be sent to your wallet.`;
+  const rows = [...S.rounds.values()].filter(r => r.closesAt <= now()).sort((x, y) => y.id - x.id).slice(0, HISTORY);
+  $("history").replaceChildren(...rows.map(r => {
+    const tr = document.createElement("tr");
+    const cell = x => { const td = document.createElement("td"); td.append(x); tr.append(td); };
+    let who = "Not drawn yet";
+    if (r.winner) {
+      who = document.createElement("a");
+      who.href = EXPLORER + "/address/" + r.winner; who.target = "_blank"; who.rel = "noopener";
+      who.textContent = same(r.winner, me) ? "You" : short(r.winner);
+      if (same(r.winner, me)) tr.className = "me";
+    }
+    cell(String(r.id)); cell(when(r.closesAt)); cell(brief(r.pot)); cell(who);
+    return tr;
+  }));
+  if (!rows.length) {
+    const tr = document.createElement("tr"), td = document.createElement("td");
+    td.colSpan = 4; td.textContent = "No round has finished yet."; tr.append(td); $("history").append(tr);
+  }
+  drawWallet(); tick();
+}
+
+function button(text, plain, onclick) {
+  const b = document.createElement("button");
+  b.textContent = text; if (plain) b.className = "plain"; b.onclick = onclick; return b;
+}
+function drawWallet() {
+  const w = $("wallet");
+  if (!me) return;
+  if (chain !== CHAIN_ID) { w.replaceChildren(button("Switch to Ethereum", false, switchChain)); return; }
+  const s = document.createElement("span");
+  s.textContent = short(me) + (S && S.balance !== null ? `, ${brief(S.balance)} ETH` : "");
+  w.replaceChildren(s);
+}
+
+// ---------- wallet ----------
+window.addEventListener("eip6963:announceProvider", e => found.set(e.detail.info.uuid, e.detail));
+window.dispatchEvent(new Event("eip6963:requestProvider"));
+
+function chooseWallet() {
+  const list = [...found.values()];
+  if (list.length > 1) {
+    $("wallet").replaceChildren(...list.map(d => button(d.info.name, true, () => connect(d.provider))));
+  } else if (list.length === 1) connect(list[0].provider);
+  else if (window.ethereum) connect(window.ethereum);
+  else say("No wallet found. Install a wallet extension and reload, or open this page inside your wallet app's browser.", "wallet");
+}
+async function connect(provider) {
+  try {
+    const accounts = await provider.request({ method: "eth_requestAccounts" });
+    wallet = provider; me = accounts[0] || null;
+    chain = "0x" + BigInt(await provider.request({ method: "eth_chainId" })).toString(16);
+    if (provider.on) {
+      provider.on("accountsChanged", a => {
+        if (wallet !== provider) return;
+        me = a[0] || null;
+        if (!me) { $("wallet").replaceChildren(button("Connect wallet", false, chooseWallet)); }
+        if (S) { S.mine = 0n; S.owed = 0n; S.balance = null; S.approved = false; draw(); }
+        drawWallet(); load();
+      });
+      provider.on("chainChanged", c => { chain = "0x" + BigInt(c).toString(16); drawWallet(); tick(); });
+    }
+    say(""); drawWallet(); tick(); load();
+  } catch (e) { say(explain(e), "wallet"); }
+}
+async function switchChain() {
+  try {
+    await wallet.request({ method: "wallet_switchEthereumChain", params: [{ chainId: CHAIN_ID }] });
+    chain = "0x" + BigInt(await wallet.request({ method: "eth_chainId" })).toString(16);
+    drawWallet(); tick();
+  } catch (e) { say(explain(e), "wallet"); }
+}
+
+// ---------- sending transactions (the wallet asks for approval) ----------
+function explain(e) {
+  const code = e && (e.code || (e.cause && e.cause.code));
+  if (code === 4001) return "You cancelled it in your wallet. Nothing was sent.";
+  let raw = ""; // wallets nest the real reason at different depths
+  const collect = (x, depth) => {
+    if (typeof x === "string") raw += " " + x;
+    else if (x && typeof x === "object" && depth < 6)
+      for (const k of Object.getOwnPropertyNames(x)) if (k !== "stack") collect(x[k], depth + 1);
+  };
+  collect(e, 0);
+  for (const h of raw.match(/08c379a0[0-9a-f]{128,}/gi) || []) { // Error(string)
+    const len = parseInt(h.slice(72, 136), 16);
+    for (let i = 0; i < len; i++) raw += String.fromCharCode(parseInt(h.slice(136 + 2 * i, 138 + 2 * i), 16));
+  }
+  const known = {
+    "Nothing to draw yet": "It cannot be drawn yet, or someone just drew it. Wait about 15 seconds and try again.",
+    "Entry is too small": "The bet is below the minimum.",
+    "Wallet not approved": "This wallet is not on the list of approved players.",
+    "Nothing owed to you": "There is no unpaid prize for this wallet.",
+    "insufficient funds": "This wallet does not have enough ETH for the amount plus the network fee."
+  };
+  for (const k in known) if (raw.toLowerCase().includes(k.toLowerCase())) return known[k];
+  return "Something went wrong: " + String((e && e.message) || "unknown error").slice(0, 160);
+}
+
+async function send(fn, value, done) {
+  if (busy) return;
+  busy = true; tick();
+  const from = me;
+  try {
+    const tx = { from, to: CONTRACT, data: FN[fn], value: "0x" + value.toString(16) };
+    say("Checking with your wallet...");
+    // Asking for an estimate first catches most errors before any fee is paid.
+    const gas = BigInt(await wallet.request({ method: "eth_estimateGas", params: [tx] }));
+    // Spare gas in case this bet also has to draw a round; unused gas is not charged.
+    tx.gas = "0x" + (gas * 12n / 10n + 150000n).toString(16);
+    say("Approve the transaction in your wallet.");
+    const hash = await wallet.request({ method: "eth_sendTransaction", params: [tx] });
+    const link = EXPLORER + "/tx/" + hash;
+    say("Sent. Waiting for Ethereum to confirm it, usually under a minute.", "", link);
+    for (let i = 0; i < 75; i++) {
+      await new Promise(r => setTimeout(r, 4000));
+      let receipt = null;
+      try { [receipt] = await rpc([["eth_getTransactionReceipt", [hash]]]); } catch { }
+      if (!receipt) continue;
+      if (receipt.status === "0x1") { $("amount").value = ""; say(done(receipt), "", link); }
+      else say("The contract rejected it. Your ETH was returned, except the network fee.", "tx", link);
+      return;
+    }
+    say("Still not confirmed. Check Etherscan before trying again, so you do not send it twice.", "tx", link);
+  } catch (e) { say(explain(e), "tx"); }
+  finally { busy = false; tick(); load(); }
+}
+// The last event of a bet is its own, and the first topic after the name is the round.
+const roundOf = r => { const l = (r.logs || []).filter(x => same(x.address, CONTRACT)).pop(); return l ? Number(l.topics[1]) : null; };
+
+$("connect").onclick = chooseWallet;
+$("amount").oninput = tick;
+$("amount").onkeydown = e => { if (e.key === "Enter" && !$("bet").disabled) $("bet").click(); };
+$("bet").onclick = () => { const v = toWei($("amount").value); if (v !== null) send("enter", v, r => `Your bet of ${eth(v)} ETH is in round ${roundOf(r)}.`); };
+$("draw").onclick = () => {
+  const label = $("draw").textContent;
+  send("trigger", 0n, () => label === "Draw the winner" ? "Done. The result is under Past rounds." : "New draw scheduled. Come back after two minutes to draw the winner.");
+};
+$("collect").onclick = () => send("withdraw", 0n, () => "Your prize was sent to your wallet.");
+
+document.title = TITLE; $("title").textContent = TITLE;
+if (!ready) {
+  say("This page is not connected to a lottery yet. Set the CONTRACT address at the top of the script.", "setup");
+  for (const id of ["pot", "clock"]) $(id).textContent = "0";
+  $("drawText").textContent = "";
+  $("connect").disabled = true;
+} else {
+  const a = document.createElement("a");
+  a.href = EXPLORER + "/address/" + CONTRACT; a.target = "_blank"; a.rel = "noopener"; a.textContent = CONTRACT;
+  a.style.overflowWrap = "anywhere";
+  $("source").append("Contract: ", a);
+  load();
+  setInterval(tick, 1000);
+  setInterval(() => { if (!document.hidden) load(); }, 15000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+}
+}
+</script>
+</body>
+</html>
